@@ -2,15 +2,15 @@
 (function () {
   'use strict';
   const P = window.Plan;
-  const KEY = 'phase24.v1';
-  const WEEKS = 24;
+  const KEY = 'phase.v2';
+  const WEEKS = P.WEEKS;
 
   /* ---------- state ---------- */
   const DEFAULT = {
-    v: 1,
-    settings: { start: '2026-11-02', squat1rm: null, pullMax: null, ant: null, maxHR: null, sound: true, awake: true },
+    v: 2,
+    settings: { start: '2026-12-28', squat1rm: null, bench1rm: null, ant: null, maxHR: null, sound: true, awake: true },
     logs: {}, drafts: {}, notes: {},
-    ui: { view: 'train', w: null, d: null, short: false, metric: 'squat' },
+    ui: { view: 'train', w: null, d: null, metric: 'squat' },
     garmin: { url: '', key: '', acts: {}, days: {}, zones: null, laps: {}, syncedTo: null, last: null, err: null },
   };
   let S = load();
@@ -28,6 +28,14 @@
           garmin: { ...DEFAULT.garmin, ...(s.garmin || {}) },
         };
       }
+      const fresh = JSON.parse(JSON.stringify(DEFAULT));
+      const old = JSON.parse(localStorage.getItem('phase24.v1') || 'null');
+      if (old) {
+        // new program, same athlete: keep measured numbers and the watch connection, not the logs
+        for (const k of ['squat1rm', 'ant', 'maxHR', 'sound', 'awake']) if (old.settings && old.settings[k] != null) fresh.settings[k] = old.settings[k];
+        if (old.garmin) { fresh.garmin.url = old.garmin.url || ''; fresh.garmin.key = old.garmin.key || ''; }
+      }
+      return fresh;
     } catch (e) { /* fall through */ }
     return JSON.parse(JSON.stringify(DEFAULT));
   }
@@ -79,99 +87,36 @@
   const num = (v) => (v === '' || v == null || isNaN(Number(v)) ? null : Number(v));
   const fmt = (v) => (v == null ? '' : String(Math.round(v * 10) / 10));
   const fmtF = (f, v) => (v == null ? '' : f === 'mi' ? String(Math.round(v * 100) / 100) : fmt(v));
-  const key = (w, d) => w + '-' + d;
+  const key = (w, d) => iso(sessionDate(w, d)); // logs are filed by date, so they carry across cycles
   const phaseCls = (ph) => (P.PHASES[ph] || P.PHASES.test).cls;
 
-  function sessionFor(w, d) {
-    const sess = P.session(w, d, S.settings);
-    sess.all = sess.items;
-    if (S.ui.short && sess.items.some((it) => it.cut)) sess.items = P.shortItems(sess.items);
-    return sess;
-  }
+  const sessionFor = (w, d) => P.session(w, d, S.settings);
 
   /* ---------- history lookups ---------- */
-  function prevEntry(id, w, d, ph) {
-    for (let ww = w; ww >= 1; ww--) {
-      for (let dd = ww === w ? d - 1 : 6; dd >= 0; dd--) {
-        const L = S.logs[key(ww, dd)];
-        const e = L && L[id];
-        if (e && e.sets && e.sets.some(Boolean) && (!ph || e.ph === ph)) return { w: ww, d: dd, sets: e.sets, ph: e.ph };
-      }
-    }
-    return null;
+  function history(id, before) {
+    return Object.keys(S.logs).filter((k) => k < before).sort().reverse()
+      .map((k) => ({ date: k, e: S.logs[k][id] }))
+      .filter((x) => x.e && x.e.sets && x.e.sets.some(Boolean));
   }
-  function lastOf(sets, f) {
-    for (let i = sets.length - 1; i >= 0; i--) if (sets[i] && sets[i][f] != null) return sets[i][f];
-    return null;
-  }
-
-  function cueFor(it, prev, samePhase) {
-    if (!prev) return null;
-    const sets = prev.sets.filter(Boolean);
-    if (!sets.length) return null;
-    if (it.fields === 'ws') {
-      const mx = Math.max(...sets.map((x) => x.s || 0));
-      return mx >= 40 ? { dir: 'up', txt: '+5 lb' } : { dir: 'up', txt: '+5 s' };
-    }
-    if (it.fields !== 'wr' || it.lo == null || !['acc', 'primary'].includes(it.kind)) return null;
-    if (it.kind === 'primary' && !samePhase) return null;
-    const lowCount = sets.filter((x) => (x.r || 0) < it.lo).length;
-    if (sets.length >= 2 && sets.every((x) => (x.r || 0) >= it.hi)) return { dir: 'up', txt: '+' + it.step + ' lb' };
-    if (lowCount >= 2) return { dir: 'down', txt: '−' + it.step + ' lb' };
-    return { dir: 'hold', txt: 'Hold' };
-  }
-
   function context(it, w, d) {
-    let prev = null, samePhase = false;
-    if (it.kind === 'primary' || it.kind === 'squat') {
-      prev = prevEntry(it.id, w, d, it.ph);
-      samePhase = !!prev;
-      if (!prev) prev = prevEntry(it.id, w, d);
-    } else prev = prevEntry(it.id, w, d);
-    const cue = cueFor(it, prev, samePhase);
-    return { prev, cue };
+    const all = history(it.id, key(w, d));
+    const prev = all[0] ? { date: all[0].date, sets: all[0].e.sets } : null;
+    if (it.kind !== 'lift') return { prev, plan: null, slide: false };
+    const work = all.filter((x) => !x.e.light).map((x) => x.e.sets);
+    return { prev, plan: P.suggest(it, work), slide: P.sliding(it, work) };
   }
-
-  function squatWeight(it) {
-    if (it.kind !== 'squat' || !it.pct || !S.settings.squat1rm) return null;
-    return P.round5(S.settings.squat1rm * it.pct[0] / 100);
-  }
-
-  function defaults(it, ctx) {
-    const d = {};
-    const prev = ctx.prev;
-    const lastW = prev ? lastOf(prev.sets, 'w') : null;
-    const adj = ctx.cue && ctx.cue.dir === 'up' ? it.step : ctx.cue && ctx.cue.dir === 'down' ? -it.step : 0;
-    switch (it.fields) {
-      case 'wr': {
-        const sw = squatWeight(it);
-        if (sw != null) d.w = sw;
-        else if (lastW != null) d.w = Math.max(0, lastW + adj);
-        else if (it.wLabel) d.w = 0;
-        d.r = it.hi != null ? it.hi : it.lo;
-        break;
-      }
-      case 'r': d.r = it.hi != null ? it.hi : null; break;
-      case 'ws': {
-        const mx = prev ? Math.max(...prev.sets.filter(Boolean).map((x) => x.s || 0)) : 0;
-        d.s = prev ? Math.min(40, mx + 5) : 20;
-        d.w = mx >= 40 ? (lastW || 0) + 5 : (lastW || 0);
-        break;
-      }
-      case 'wm': d.w = lastW; d.m = 40; break;
-      case 'run': d.min = it.target || null; d.mi = null; d.bpm = null; break;
-      case 'bpm': d.bpm = null; break;
-      case 'mibpm': d.mi = null; d.bpm = null; break;
-      default: break;
-    }
-    return d;
+  function defaults(it, ctx, i) {
+    if (ctx.plan) return { w: ctx.plan.w, r: ctx.plan.reps[Math.min(i, ctx.plan.reps.length - 1)] };
+    if (it.fields === 'wr') return { w: null, r: it.lo };
+    if (it.fields === 'run') return { min: it.target || null };
+    return {};
   }
 
   const FIELD = {
-    w: { u: 'lb', dec: true }, r: { u: 'reps', step: 1 }, s: { u: 'sec', step: 5 }, m: { u: 'm', step: 5 },
+    w: { u: 'lb', dec: true }, r: { u: 'reps', step: 1 },
     min: { u: 'min', step: 5 }, mi: { u: 'mi', step: 0.1, dec: true }, bpm: { u: 'bpm', step: 1 },
   };
-  const FIELDSETS = { wr: ['w', 'r'], r: ['r'], ws: ['s', 'w'], wm: ['w', 'm'], run: ['min', 'mi', 'bpm'], mibpm: ['mi', 'bpm'], bpm: ['bpm'], tick: [] };
+  const FIELDSETS = { wr: ['w', 'r'], r: ['r'], run: ['min', 'mi', 'bpm'], mibpm: ['mi', 'bpm'], bpm: ['bpm'], tick: [] };
   function fieldLabel(it, f) {
     if (f === 'w' && it.wLabel) return it.wLabel;
     if (f === 'bpm' && it.bpmLabel) return it.bpmLabel;
@@ -184,8 +129,6 @@
     switch (it.fields) {
       case 'wr': return (x.w ? fmt(x.w) + '×' : '') + (x.r != null ? x.r : '✓');
       case 'r': return x.r != null ? String(x.r) : '✓';
-      case 'ws': return (x.s != null ? x.s + 's' : '✓') + (x.w ? '+' + fmt(x.w) : '');
-      case 'wm': return (x.w ? fmt(x.w) + '×' : '') + (x.m != null ? x.m + 'm' : '✓');
       case 'run': return x.min != null ? x.min + '′' : '✓';
       case 'bpm': return x.bpm != null ? String(x.bpm) : '✓';
       case 'mibpm': return x.mi != null ? fmtF('mi', x.mi) + ' mi' : x.bpm != null ? x.bpm + ' bpm' : '✓';
@@ -199,26 +142,17 @@
     else if (it.lo == null) reps = '';
     else if (it.lo === it.hi) reps = String(it.lo);
     else reps = it.lo + '-' + it.hi;
-    if (it.fields === 'ws') reps = holdTarget(it) + ' s';
     if (it.fields === 'run' || (it.sets === 1 && it.repTxt)) return reps;
     return (it.sets > 1 || it.fields !== 'tick' ? it.sets + ' × ' : '') + reps + (it.unit || '');
-  }
-  let holdCache = {};
-  function holdTarget(it) { return holdCache[it.id] != null ? holdCache[it.id] : 20; }
-
-  function loadText(it) {
-    if (it.kind !== 'squat' || !it.pct) return null;
-    const pct = it.pct.length > 1 ? it.pct[0] + '-' + it.pct[1] + '%' : it.pct[0] + '%';
-    const lb = S.settings.squat1rm ? it.pct.map((p) => P.round5(S.settings.squat1rm * p / 100)) : null;
-    return pct + (lb ? ', ' + (lb.length > 1 && lb[0] !== lb[1] ? lb[0] + '-' + lb[1] : lb[0]) + ' lb' : ' of 1RM');
   }
 
   /* ---------- logging ---------- */
   function logSet(it, w, d, i, values) {
     const k = key(w, d);
     S.logs[k] = S.logs[k] || {};
-    const e = S.logs[k][it.id] = S.logs[k][it.id] || { sets: [], ph: it.ph || null };
-    e.ph = it.ph || null;
+    const e = S.logs[k][it.id] = S.logs[k][it.id] || { sets: [] };
+    if (it.light) e.light = 1;
+    if (it.repMin) e.repMin = it.repMin;
     const entry = { t: Date.now() };
     for (const f of FIELDSETS[it.fields]) entry[f] = num(values[f]);
     e.sets[i] = entry;
@@ -240,9 +174,9 @@
     if (it.test === 'squat') {
       const best = Math.max(...sets.map((x) => P.e1rm(x.w, x.r) || 0));
       if (best > 0) S.settings.squat1rm = Math.round(best);
-    } else if (it.test === 'pull') {
-      const best = Math.max(...sets.map((x) => x.r || 0));
-      if (best > 0) S.settings.pullMax = best;
+    } else if (it.test === 'bench') {
+      const best = Math.max(...sets.map((x) => P.e1rm(x.w, x.r) || 0));
+      if (best > 0) S.settings.bench1rm = Math.round(best);
     } else if (it.test === 'ant') {
       const v = sets.map((x) => x.bpm).filter((x) => x != null);
       if (v.length) S.settings.ant = Math.round(v.reduce((a, b) => a + b, 0) / v.length);
@@ -258,7 +192,7 @@
       const e = L[it.id];
       if (e) done += Math.min(it.sets, e.sets.filter(Boolean).length);
     }
-    return { total, done, frac: total ? done / total : 0, optional: !!sess.optional };
+    return { total, done, frac: total ? done / total : 0 };
   }
 
   /* ---------- rest timer ---------- */
@@ -329,22 +263,11 @@
   }
   document.addEventListener('visibilitychange', () => { keepAwake(); if (timer) paintTimer(); });
 
-  /* ---------- tempo glyph ---------- */
-  function tempoGlyph(ph) {
-    // bar height over a rep: 1 = top, 0 = bottom
-    const shapes = {
-      ecc: [[0, 1], [5, 0], [6, 1]],
-      iso: [[0, 1], [2, 0], [5, 0], [6, 1]],
-      conc: [[0, 1], [2, 0], [2.5, 1]],
-      cal: [[0, 1], [2, 0], [3.5, 1]],
-      test: [[0, 1], [2, 0], [3.5, 1]],
-    };
-    const pts = shapes[ph] || shapes.test;
-    const W = 52, H = 22, pad = 3, sx = (W - pad * 2) / 6;
-    const d = pts.map((p, i) => (i ? 'L' : 'M') + (pad + p[0] * sx).toFixed(1) + ' ' + (pad + (1 - p[1]) * (H - pad * 2)).toFixed(1)).join(' ');
-    return s('svg', { class: 'glyph ' + phaseCls(ph), viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, 'aria-hidden': 'true' },
-      s('path', { d: 'M' + pad + ' ' + (H - pad) + ' H' + (W - pad), class: 'glyph-floor' }),
-      s('path', { d, class: 'glyph-line' }));
+  /* ---------- block glyph: where this week sits ---------- */
+  function blockGlyph(wi) {
+    const hs = wi.test ? [18] : [8, 13, 18, 5];
+    return s('svg', { class: 'glyph ' + phaseCls(wi.ph), viewBox: '0 0 34 20', width: 34, height: 20, 'aria-hidden': 'true' },
+      hs.map((y, i) => s('rect', { x: i * 9, y: 20 - y, width: 6, height: y, rx: 2, class: wi.test || i === wi.wib - 1 ? 'g-on' : 'g-off' })));
   }
 
   /* ---------- views ---------- */
@@ -386,7 +309,7 @@
       const pr = dayProgress(w, dd);
       const frac = pr ? pr.frac : 0;
       return h('button', {
-        class: 'day' + (dd === S.ui.d ? ' on' : '') + (isToday(dd) ? ' today' : '') + (pr ? '' : ' rest') + (pr && pr.optional ? ' opt' : '') + (frac >= 1 ? ' full' : ''),
+        class: 'day' + (dd === S.ui.d ? ' on' : '') + (isToday(dd) ? ' today' : '') + (pr ? '' : ' rest') + (frac >= 1 ? ' full' : ''),
         style: '--p:' + Math.round(frac * 100),
         onclick: () => { S.ui.d = dd; save(); renderKeepScroll = false; render(); window.scrollTo(0, 0); },
         'aria-label': name + ' ' + fmtDay(sessionDate(w, dd)),
@@ -397,10 +320,10 @@
       h('div', { class: 'wk-row' },
         h('button', { class: 'nav', 'aria-label': 'Previous week', disabled: w <= 1, onclick: () => goSession(w - 1, S.ui.d) }, chevron(-1)),
         h('div', { class: 'wk' },
-          h('div', { class: 'wk-title' }, h('span', { class: 'wk-num' }, 'Week ' + w), tempoGlyph(wi.ph)),
+          h('div', { class: 'wk-title' }, h('span', { class: 'wk-num' }, 'Week ' + w), blockGlyph(wi)),
           h('div', { class: 'wk-sub' },
             h('span', { class: 'ph-name' }, P.PHASES[wi.ph].name),
-            wi.deload ? h('span', { class: 'tag' }, 'Deload') : null,
+            !wi.test ? h('span', { class: 'wk-range' }, 'Block ' + wi.b) : null,
             h('span', { class: 'wk-range' }, range))),
         !onToday && !t.after && !t.before ? h('button', { class: 'today-btn', onclick: () => goSession(t.w, t.d) }, 'Today') : null,
         h('button', { class: 'nav', 'aria-label': 'Next week', disabled: w >= WEEKS, onclick: () => goSession(w + 1, S.ui.d) }, chevron(1))),
@@ -440,7 +363,7 @@
   }
 
   function garminCard(sess, w, d) {
-    if (sess.kind !== 'run' || !gReady()) return null;
+    if (!sess.run || !gReady()) return null;
     const date = iso(sessionDate(w, d));
     const act = G.activityFor(S.garmin, date);
     if (!act) return null;
@@ -466,7 +389,7 @@
           const L = (S.logs[key(w, d)] || {})[it.id];
           rows.slice(0, it.sets).forEach((v, i) => { if (!(L && L.sets[i])) { logSet(it, w, d, i, v); n++; } });
         }
-        const missing = sess.items.filter((it) => it.fields !== 'tick' && !fill[it.id]).map((it) => it.name);
+        const missing = sess.items.filter((it) => it.kind !== 'lift' && !fill[it.id]).map((it) => it.name);
         flash(n ? (missing.length ? 'Filled. No laps found for ' + missing.join(', ') : 'Filled from Garmin') : missing.length ? 'No matching laps in this activity' : 'Already filled');
       } catch (e) {
         flash(e.message || 'Garmin download failed');
@@ -498,8 +421,8 @@
     let advice = null;
     if (r.flags.length) {
       advice = d === 1
-        ? "Run Thursday's easy run today and move this session to Thursday."
-        : 'Use deload sets on the primary lifts today.';
+        ? 'Run easy for 30 min instead, and drop one set from each lift.'
+        : 'Drop one set from each lift today.';
     }
     return h('section', { class: 'readiness' + (r.flags.length ? ' warn' : '') },
       h('div', { class: 'rd-row' }, cells),
@@ -510,6 +433,7 @@
     const w = S.ui.w, d = S.ui.d;
     const sess = sessionFor(w, d);
     const main = h('main', { class: 'train ' + phaseCls(sess.wi.ph) });
+    if (todayPos().after) main.append(h('section', { class: 'next-cycle' }, h('button', { class: 'primary-btn', onclick: nextCycle }, 'Start next cycle')));
 
     if (sess.kind === 'off') {
       const hasNext = w < WEEKS || d < 6;
@@ -520,26 +444,22 @@
       return main;
     }
 
-    const est = S.ui.short && sess.est[1] ? sess.est[1] : sess.est[0];
     main.append(h('section', { class: 'sess-head' },
       h('div', null,
         h('h1', null, sess.title),
-        h('p', { class: 'sess-meta' }, fmtDay(sessionDate(w, d)) + ', about ' + est + ' min' + (sess.optional ? ', optional' : ''))),
-      sess.all.some((it) => it.cut) ? h('div', { class: 'seg', role: 'group' },
-        h('button', { class: !S.ui.short ? 'on' : '', 'aria-pressed': String(!S.ui.short), onclick: () => { S.ui.short = false; save(); render(); } }, 'Full'),
-        h('button', { class: S.ui.short ? 'on' : '', 'aria-pressed': String(S.ui.short), onclick: () => { S.ui.short = true; save(); render(); } }, '60 min')) : null));
+        h('p', { class: 'sess-meta' }, fmtDay(sessionDate(w, d)) + ', about ' + sess.est + ' min'))));
+
 
     const rd = readinessStrip(sess, w, d);
     if (rd) main.append(rd);
     const gc = garminCard(sess, w, d);
     if (gc) main.append(gc);
 
-    if (sess.kind === 'lift') {
+    if (sess.pre) main.append(h('p', { class: 'pre' }, sess.pre));
+    else if (sess.kind === 'lift') {
       main.append(h('details', { class: 'warm' },
         h('summary', null, 'Warm-up, 8 min'),
         h('p', null, 'CARs for shoulders, hips, spine and ankles. World\'s greatest stretch ×2 per side. Deep squat hold with T-spine rotation, 45-60 s.')));
-    } else if (sess.pre) {
-      main.append(h('p', { class: 'pre' }, sess.pre));
     }
 
     // group supersets
@@ -570,12 +490,7 @@
 
   function exRow(it, w, d, holdRest) {
     const ctx = context(it, w, d);
-    if (it.fields === 'ws') {
-      const mx = ctx.prev ? Math.max(...ctx.prev.sets.filter(Boolean).map((x) => x.s || 0)) : 0;
-      holdCache[it.id] = ctx.prev ? Math.min(40, mx + 5) : 20;
-    }
     const k = key(w, d);
-    const base = defaults(it, ctx);
     const saved = S.drafts[k] && S.drafts[k][it.id];
     const dr = saved && saved.rows ? saved : { rows: {}, touched: {} };
     const commit = () => { S.drafts[k] = S.drafts[k] || {}; S.drafts[k][it.id] = dr; save(); };
@@ -589,17 +504,17 @@
         h('h2', null, it.name),
         h('div', { class: 'rx' },
           h('span', { class: 'rx-main' }, rxText(it)),
-          loadText(it) ? h('span', { class: 'rx-load' }, loadText(it)) : null,
-          ctx.cue && ctx.cue.dir !== 'hold' ? h('span', { class: 'cue ' + ctx.cue.dir }, ctx.cue.txt) : null)));
+          ctx.plan && ctx.plan.txt ? h('span', { class: 'cue ' + ctx.plan.dir }, ctx.plan.txt) : null)));
 
-    const row = h('article', { class: 'ex' + (it.kind === 'primary' || it.kind === 'squat' || it.kind === 'cluster' ? ' primary' : '') }, head);
+    const row = h('article', { class: 'ex' + (it.tier === 'main' ? ' primary' : '') }, head);
     if (it.cue) row.append(h('p', { class: 'ex-cue' }, it.cue));
+    if (ctx.slide) row.append(h('p', { class: 'ex-warn' }, 'Down two sessions in a row. Eat 2,300, or 2,500 on quality run days'));
     const peaks = ['cooper', 'vo2', 'ron'].includes(it.id) ? logged.filter(Boolean).map((x) => x.bpm || 0) : [];
     const peak = peaks.length ? Math.max(...peaks) : 0;
     if (peak > 0 && peak !== S.settings.maxHR && (!S.settings.maxHR || peak > S.settings.maxHR)) {
       row.append(h('button', { class: 'suggest', onclick: () => { S.settings.maxHR = peak; save(); flash('Max HR set to ' + peak); render(); } }, 'Set max HR to ' + peak));
     }
-    if ((it.id === 'co' || it.id === 'long') && logged[0] && logged[0].bpm > 150) {
+    if (it.id === 'easy' && logged[0] && logged[0].bpm > 150) {
       row.append(h('p', { class: 'ex-warn' }, 'Averaged ' + logged[0].bpm + ' bpm, above the 150 ceiling'));
     }
 
@@ -610,13 +525,13 @@
     if (fields.length) {
       table.append(h('span', { class: 'st-h' }, 'Set'));
       fields.forEach((f) => table.append(h('span', { class: 'st-h' }, fieldLabel(it, f))));
-      if (showLast) table.append(h('span', { class: 'st-h' }, 'wk ' + ctx.prev.w));
+      if (showLast) table.append(h('span', { class: 'st-h' }, fmtDay(parseDate(ctx.prev.date))));
       table.append(h('span'));
     }
     const count = Math.max(it.sets, logged.length);
     const firstEmpty = Array.from({ length: count }, (_, i) => i).find((i) => !logged[i]);
     const refs = [];
-    const valuesFor = (i) => (logged[i] ? logged[i] : Object.assign({}, base, dr.rows[i] || {}));
+    const valuesFor = (i) => (logged[i] ? logged[i] : Object.assign({}, defaults(it, ctx, i), dr.rows[i] || {}));
 
     for (let i = 0; i < count; i++) {
       const done = !!logged[i];
@@ -668,7 +583,7 @@
           s('path', { d: 'M5 12.5l4.5 4.5L19 7.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })))));
     }
     if (ctx.prev && !showLast) {
-      row.append(h('p', { class: 'ex-last' }, h('span', null, 'Last, wk ' + ctx.prev.w), ' ' + ctx.prev.sets.filter(Boolean).map((x) => setText(it, x)).join('  ')));
+      row.append(h('p', { class: 'ex-last' }, h('span', null, 'Last, ' + fmtDay(parseDate(ctx.prev.date))), ' ' + ctx.prev.sets.filter(Boolean).map((x) => setText(it, x)).join('  ')));
     }
     row.append(table);
     return row;
@@ -696,34 +611,26 @@
 
   /* ---------- progress ---------- */
   const METRICS = [
-    { id: 'squat', name: 'Squat e1RM', unit: 'lb', ids: ['squat'], mode: 'e1rm' },
-    { id: 'fdb', name: 'Flat DB Press', unit: 'lb e1RM', ids: ['fdb'], mode: 'e1rm' },
-    { id: 'idb', name: 'Incline DB Press', unit: 'lb e1RM', ids: ['idb'], mode: 'e1rm' },
-    { id: 'row', name: 'Barbell Row', unit: 'lb e1RM', ids: ['row'], mode: 'e1rm' },
-    { id: 'rdl', name: 'RDL', unit: 'lb e1RM', ids: ['rdl'], mode: 'e1rm' },
-    { id: 'pull', name: 'Pull-up Max', unit: 'reps', ids: ['pullmax'], mode: 'maxr' },
+    ...[['squat', 'Back Squat', ['squat', 'squat3']], ['bench', 'Bench Press', ['bench', 'bench3']], ['rdl', 'RDL', ['rdl']], ['pulld', 'Lat Pulldown', ['pulld']],
+      ['idb', 'Incline DB Press', ['idb']], ['csrow', 'Chest-Supported Row', ['csrow']]].map(([id, name, ids]) => ({ id, name, unit: 'lb e1RM', ids, mode: 'e1rm' })),
     { id: 'vo2', name: 'VO2max est.', unit: 'ml/kg/min', ids: ['cooper'], mode: 'cooper' },
     { id: 'thrpace', name: 'Threshold Pace', unit: 'min/mi', ids: ['thr'], mode: 'thrpace', lowerBetter: true },
-    { id: 'pace', name: 'Easy Pace', unit: 'min/mi', ids: ['co', 'long'], mode: 'pace', lowerBetter: true },
+    { id: 'pace', name: 'Easy Pace', unit: 'min/mi', ids: ['easy'], mode: 'pace', lowerBetter: true },
     { id: 'hrv', name: 'HRV', unit: 'ms, Garmin', mode: 'gday', field: 'hrv' },
     { id: 'rhr', name: 'Resting HR', unit: 'bpm, Garmin', mode: 'gday', field: 'rhr', lowerBetter: true },
   ];
   function series(m) {
     const out = [];
     if (m.mode === 'gday') {
-      const start = parseDate(S.settings.start);
+      const first = Object.keys(S.logs).sort()[0] || S.settings.start;
       for (const [date, x] of Object.entries(S.garmin.days || {})) {
-        if (x[m.field] == null) continue;
-        const diff = Math.round((parseDate(date) - start) / 86400000);
-        if (diff < 0 || diff >= WEEKS * 7) continue;
-        const w = Math.floor(diff / 7) + 1, d = diff % 7;
-        out.push({ w, d, v: x[m.field], ph: P.weekInfo(w).ph, detail: m.field === 'hrv' && x.hrvStatus ? x.hrvStatus.toLowerCase() : '', sets: [] });
+        if (x[m.field] == null || date < first) continue;
+        out.push({ date, v: x[m.field], detail: m.field === 'hrv' && x.hrvStatus ? x.hrvStatus.toLowerCase() : '' });
       }
-      return out.sort((a, b) => a.w - b.w || a.d - b.d);
+      return out.sort((a, b) => (a.date < b.date ? -1 : 1));
     }
-    for (let w = 1; w <= WEEKS; w++) for (let d = 0; d < 7; d++) {
-      const L = S.logs[key(w, d)];
-      if (!L) continue;
+    for (const date of Object.keys(S.logs).sort()) {
+      const L = S.logs[date];
       for (const id of m.ids) {
         const e = L[id];
         if (!e) continue;
@@ -734,16 +641,11 @@
           let best = null;
           for (const x of sets) { const v1 = P.e1rm(x.w, x.r); if (v1 && (!best || v1 > best.v)) best = { v: v1, x }; }
           if (best) { v = Math.round(best.v); detail = fmt(best.x.w) + ' × ' + best.x.r; }
-        } else if (m.mode === 'maxr') {
-          v = Math.max(...sets.map((x) => x.r || 0)) || null;
-        } else if (m.mode === 'avgbpm') {
-          const b = sets.map((x) => x.bpm).filter((x) => x != null);
-          if (b.length) v = Math.round(b.reduce((a, c) => a + c, 0) / b.length);
         } else if (m.mode === 'cooper') {
           const x = sets[0];
           if (x.mi) { v = P.cooperVO2(x.mi); detail = fmt(x.mi) + ' mi' + (x.bpm ? ', peak ' + x.bpm + ' bpm' : ''); }
         } else if (m.mode === 'thrpace') {
-          const it = P.session(w, d, S.settings).items.find((i) => i.id === id);
+          const it = e;
           const withMi = sets.filter((x) => x.mi);
           if (it && it.repMin && withMi.length) {
             v = withMi.reduce((a, x) => a + it.repMin / x.mi, 0) / withMi.length;
@@ -754,7 +656,7 @@
           const x = sets[0];
           if (x.min && x.mi) { v = x.min / x.mi; detail = x.mi + ' mi in ' + x.min + ' min' + (x.bpm ? ', ' + x.bpm + ' bpm' : ''); }
         }
-        if (v != null) out.push({ w, d, v, ph: e.ph || P.weekInfo(w).ph, detail, sets });
+        if (v != null) out.push({ date, v, light: !!e.light, detail });
       }
     }
     return out;
@@ -770,11 +672,11 @@
 
     // season grid
     const t = todayPos();
-    const grid = h('div', { class: 'season', role: 'grid', 'aria-label': 'Season' });
+    const grid = h('div', { class: 'season', role: 'grid', 'aria-label': 'Cycle' });
     const phaseRow = h('div', { class: 'season-phases' }, h('span'));
     for (let w = 1; w <= WEEKS; w++) {
       const wi = P.weekInfo(w);
-      phaseRow.append(h('span', { class: 'ph-cell ' + phaseCls(wi.ph) + (wi.deload ? ' deload' : ''), title: 'Week ' + w + ', ' + P.PHASES[wi.ph].name }));
+      phaseRow.append(h('span', { class: 'ph-cell ' + phaseCls(wi.ph) , title: 'Week ' + w + ', ' + P.PHASES[wi.ph].name }));
     }
     grid.append(phaseRow);
     for (let d = 0; d < 6; d++) {
@@ -784,16 +686,16 @@
         const wi = P.weekInfo(w);
         const lvl = !pr || pr.done === 0 ? 0 : pr.frac >= 1 ? 2 : 1;
         r.append(h('button', {
-          class: 'cell ' + phaseCls(wi.ph) + ' l' + lvl + (pr && pr.optional ? ' opt' : '') + (!t.before && !t.after && t.w === w && t.d === d ? ' now' : ''),
+          class: 'cell ' + phaseCls(wi.ph) + ' l' + lvl + (!t.before && !t.after && t.w === w && t.d === d ? ' now' : ''),
           'aria-label': 'Week ' + w + ' ' + P.DAYS[d] + (lvl === 2 ? ', done' : lvl === 1 ? ', partial' : ''),
           onclick: () => goSession(w, d),
         }));
       }
       grid.append(r);
     }
-    grid.append(h('div', { class: 'season-axis' }, h('span'), h('span', { style: 'grid-column: 2' }, '1'), h('span', { style: 'grid-column: 9' }, '8'), h('span', { style: 'grid-column: 17' }, '16'), h('span', { style: 'grid-column: 25' }, '24')));
-    main.append(h('section', { class: 'panel' }, h('h2', null, 'Season'), grid,
-      h('div', { class: 'legend' }, ['ecc', 'iso', 'conc', 'test'].map((p) => h('span', { class: 'lg ' + p }, h('i'), p === 'test' ? 'Calibrate and test' : P.PHASES[p].name)))));
+    grid.append(h('div', { class: 'season-axis' }, h('span'), Array.from({ length: WEEKS }, (_, i) => h('span', null, String(i + 1)))));
+    main.append(h('section', { class: 'panel' }, h('h2', null, 'Cycle'), grid,
+      h('div', { class: 'legend' }, Object.values(P.PHASES).map((p) => h('span', { class: 'lg ' + p.cls }, h('i'), p.name)))));
 
     // metric chips
     const m = METRICS.find((x) => x.id === S.ui.metric) || METRICS[0];
@@ -814,8 +716,8 @@
       const hist = h('ol', { class: 'hist' });
       sr.slice().reverse().slice(0, 12).forEach((p) => {
         hist.append(h('li', null,
-          h('span', { class: 'h-when' }, 'Wk ' + p.w + ' ' + P.DAYS[p.d]),
-          h('span', { class: 'h-ph ' + phaseCls(p.ph) }, P.PHASES[p.ph].name),
+          h('span', { class: 'h-when' }, fmtDay(parseDate(p.date))),
+          h('span', { class: 'h-ph ' + (p.light ? 'deload' : 'build') }, p.light ? 'Light' : ''),
           h('span', { class: 'h-val' }, valTxt(m, p.v)),
           h('span', { class: 'h-detail' }, p.detail || '')));
       });
@@ -830,22 +732,22 @@
     let lo = Math.min(...sr.map((p) => p.v)), hi = Math.max(...sr.map((p) => p.v));
     if (lo === hi) { const pad = isPace(m) ? 0.5 : Math.max(2, Math.abs(lo) * 0.05); lo -= pad; hi += pad; }
     const padY = (hi - lo) * 0.15; lo -= padY; hi += padY;
-    const xs = (w) => L + ((w - 1) / (WEEKS - 1)) * (W - L - R);
+    const t0 = parseDate(sr[0].date).getTime(), t1 = parseDate(sr[sr.length - 1].date).getTime();
+    const xs = (date) => (t1 === t0 ? (L + W - R) / 2 : L + 6 + ((parseDate(date).getTime() - t0) / (t1 - t0)) * (W - L - R - 12));
     const ys = (v) => (m.lowerBetter ? T + ((v - lo) / (hi - lo)) * (H - T - B) : H - B - ((v - lo) / (hi - lo)) * (H - T - B));
-    const svg = s('svg', { class: 'chart', viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': m.name + ' by week' });
+    const svg = s('svg', { class: 'chart', viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': m.name + ' over time' });
     for (let i = 0; i <= 2; i++) {
       const v = lo + ((hi - lo) * i) / 2;
       svg.append(s('line', { x1: L, x2: W - R, y1: ys(v), y2: ys(v), class: 'grid' }));
       svg.append(s('text', { x: L - 6, y: ys(v) + 4, class: 'ax', 'text-anchor': 'end' }, valTxt(m, v)));
     }
-    [1, 8, 16, 24].forEach((w) => svg.append(s('text', { x: xs(w), y: H - 6, class: 'ax', 'text-anchor': 'middle' }, 'wk ' + w)));
-    // small x jitter by day so same-week points don't collide
-    const px = (p) => xs(p.w) + (p.d - 3) * 1.6;
+    (t1 === t0 ? [sr[0]] : [sr[0], sr[sr.length - 1]]).forEach((p, i, a) => svg.append(s('text', { x: xs(p.date), y: H - 6, class: 'ax', 'text-anchor': a.length === 1 ? 'middle' : i ? 'end' : 'start' }, fmtDay(parseDate(p.date)))));
+    const px = (p) => xs(p.date);
     svg.append(s('path', { class: 'line', d: sr.map((p, i) => (i ? 'L' : 'M') + px(p).toFixed(1) + ' ' + ys(p.v).toFixed(1)).join(' ') }));
     const readout = h('p', { class: 'readout' });
-    const show = (p) => { readout.textContent = 'Week ' + p.w + ' ' + P.DAYS[p.d] + ', ' + P.PHASES[p.ph].name + ': ' + valTxt(m, p.v) + ' ' + m.unit + (p.detail ? ' (' + p.detail + ')' : ''); };
+    const show = (p) => { readout.textContent = fmtDay(parseDate(p.date)) + ': ' + valTxt(m, p.v) + ' ' + m.unit + (p.detail ? ' (' + p.detail + ')' : ''); };
     sr.forEach((p) => {
-      const g = s('g', { class: 'pt ' + phaseCls(p.ph) });
+      const g = s('g', { class: 'pt ' + (p.light ? 'deload' : 'build') });
       g.append(s('circle', { cx: px(p), cy: ys(p.v), r: 4.5, class: 'dot' }));
       g.append(s('rect', { x: px(p) - 7, y: T, width: 14, height: H - T - B, class: 'hit' }));
       g.addEventListener('pointerenter', () => show(p));
@@ -854,6 +756,18 @@
     });
     show(sr[sr.length - 1]);
     return h('div', null, svg, readout);
+  }
+
+  /* ---------- next cycle ---------- */
+  let cycleArmed = 0;
+  function nextCycle() {
+    const t = todayPos();
+    if (!t.after && Date.now() - cycleArmed > 4000) { cycleArmed = Date.now(); flash('Tap again to restart at week 1'); return; }
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const wd = (today.getDay() + 6) % 7;
+    S.settings.start = iso(wd === 0 ? today : addDays(today, 7 - wd));
+    const n = todayPos(); S.ui.w = n.w; S.ui.d = n.d; S.ui.view = 'train';
+    save(); render(); flash('Week 1 starts ' + fmtDay(parseDate(S.settings.start)));
   }
 
   /* ---------- settings ---------- */
@@ -882,11 +796,12 @@
 
     main.append(h('section', { class: 'panel' }, h('h2', null, 'Plan'),
       h('label', { class: 'row' }, h('span', { class: 'row-label' }, 'Start (Monday)'), start),
-      h('p', { class: 'row-note' }, 'Ends ' + fmtDay(end) + ', ' + end.getFullYear())));
+      h('p', { class: 'row-note' }, 'Ends ' + fmtDay(end) + ', ' + end.getFullYear()),
+      h('div', { class: 'row' }, h('span', { class: 'row-label' }, 'Next cycle, same weights'), h('button', { class: 'ghost small', onclick: nextCycle }, 'Start'))));
 
     main.append(h('section', { class: 'panel' }, h('h2', null, 'Maxes'),
       numRow('Squat e1RM', 'squat1rm', 'lb'),
-      numRow('Pull-up max', 'pullMax', 'reps'),
+      numRow('Bench e1RM', 'bench1rm', 'lb'),
       numRow('Threshold HR', 'ant', 'bpm'),
       numRow('Max HR', 'maxHR', 'bpm')));
 
@@ -916,10 +831,10 @@
       const f = file.files[0]; if (!f) return;
       try {
         const data = JSON.parse(await f.text());
-        if (!data || typeof data.logs !== 'object') throw new Error('bad');
+        if (!data || data.v !== 2 || typeof data.logs !== 'object') throw new Error('bad');
         S = { ...DEFAULT, ...data, settings: { ...DEFAULT.settings, ...data.settings }, ui: { ...DEFAULT.ui, ...data.ui, view: 'settings' }, drafts: data.drafts || {}, notes: data.notes || {}, garmin: { ...DEFAULT.garmin, ...(data.garmin || {}), url: S.garmin.url, key: S.garmin.key } };
         save(); flash('Backup restored'); render();
-      } catch (e) { flash('That file is not a Phase backup'); }
+      } catch (e) { flash('That file is not a backup from this program'); }
       file.value = '';
     });
     let armed = false;

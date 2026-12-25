@@ -285,7 +285,7 @@
   function fillFor(items, act, ls) {
     const out = {};
     for (const it of items) {
-      if (it.id === 'co' || it.id === 'long' || it.id === 'tuesum') {
+      if (it.id === 'easy' || it.id === 'qtotal') {
         out[it.id] = [{ min: act.dur ? Math.round(act.dur / 60) : null, mi: mi(act.dist), bpm: act.avgHR ? Math.round(act.avgHR) : null }];
       } else if (it.id === 'thr' && ls) {
         out[it.id] = repLaps(ls, it.repMin * 60, it.sets).map((l) => ({ mi: mi(l.dist), bpm: l.avgHR }));

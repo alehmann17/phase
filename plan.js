@@ -1,221 +1,171 @@
-/* Phase: 24-week plan data. Pure functions, no DOM. */
+/* Phase: 13-week plan and progression engine. Pure functions, no DOM.
+   Three 4-week blocks (three building weeks, one deload), then a test week. */
 (function (root) {
   'use strict';
 
   const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const WEEKS = 13;
   const PHASES = {
-    cal: { name: 'Calibrate', cls: 'test' },
-    ecc: { name: 'Eccentric', cls: 'ecc' },
-    iso: { name: 'Isometric', cls: 'iso' },
-    conc: { name: 'Concentric', cls: 'conc' },
+    build: { name: 'Build', cls: 'build' },
+    deload: { name: 'Deload', cls: 'deload' },
     test: { name: 'Test', cls: 'test' },
   };
 
   function weekInfo(w) {
-    const b = Math.ceil(w / 8);
-    const wib = ((w - 1) % 8) + 1;
-    const seq = b === 1
-      ? ['cal', 'ecc', 'ecc', 'iso', 'iso', 'conc', 'conc', 'test']
-      : ['ecc', 'ecc', 'iso', 'iso', 'conc', 'conc', 'conc', 'test'];
-    return { w, b, wib, ph: seq[wib - 1], deload: wib === 4, test: wib === 8 };
+    const test = w === WEEKS;
+    const wib = ((w - 1) % 4) + 1;
+    const deload = !test && wib === 4;
+    return { w, b: Math.ceil(w / 4), wib, ph: test ? 'test' : deload ? 'deload' : 'build', deload, test, light: test || deload };
   }
 
-  /* Back squat, % of estimated 1RM, by block and week-in-block */
-  const SQ = {
-    1: [{ cal: 1 }, { s: 4, r: 4, p: [72] }, { s: 4, r: 4, p: [75] }, { s: 3, r: 3, p: [75] },
-        { s: 4, r: 3, p: [78, 80] }, { s: 4, r: 3, p: [80] }, { s: 3, r: 3, p: [83] }, { test: '3RM', lo: 3 }],
-    2: [{ s: 4, r: 4, p: [75] }, { s: 4, r: 4, p: [78, 80] }, { s: 4, r: 3, p: [80, 82] }, { s: 3, r: 3, p: [78] },
-        { s: 5, r: 3, p: [82] }, { s: 4, r: 2, p: [85] }, { s: 3, r: 2, p: [87] }, { test: '3RM', lo: 3 }],
-    3: [{ s: 4, r: 3, p: [78] }, { s: 4, r: 3, p: [80, 82] }, { s: 4, r: 3, p: [82, 85] }, { s: 3, r: 2, p: [80] },
-        { s: 4, r: 2, p: [85] }, { s: 3, r: 2, p: [88] }, { s: 3, r: [1, 2], p: [90] }, { test: '3RM or 1RM', lo: 1 }],
-  };
+  /* Quality run by week. One variable moves at a time.
+     th: reps, minutes. vo2: reps, minutes. ron: sets, 30/15 reps per set. */
+  const QUALITY = [
+    ['th', 4, 5], ['th', 4, 6], ['th', 5, 6], ['th', 3, 6],
+    ['vo2', 4, 4], ['vo2', 5, 4], ['vo2', 5, 4], ['th', 3, 6],
+    ['ron', 3, 10], ['ron', 3, 12], ['ron', 3, 13], ['th', 3, 6],
+    ['test'],
+  ];
+  const EASY = [45, 50, 55, 40, 55, 60, 65, 45, 65, 70, 75, 45, 40];
 
-  const TEMPO = {
-    squat: { ecc: '5 s lower, drive up', iso: '3 s pause in the hole', conc: 'Fast up, no grinding' },
-    db: {
-      cal: '2 RIR. Find your working weight', ecc: '5 s lower, 2 RIR', iso: '3 s pause 1 in off the chest',
-      conc: 'Explosive', test: 'Explosive',
-    },
-    row: {
-      cal: 'RPE 8. Find your working weight', ecc: '4 s lower, RPE 8', iso: '2 s hold at the sternum, RPE 8',
-      conc: 'Explosive pull, RPE 8', test: 'Explosive pull, RPE 8',
-    },
-    rdl: {
-      cal: 'RPE 8. Find your working weight', ecc: '4 s lower, RPE 8', iso: '2 s pause just below the knee, RPE 8',
-      conc: 'Explosive hip drive, RPE 8', test: 'Explosive hip drive, RPE 8',
-    },
-    pull: { ecc: '5 s lower', iso: '2 s hold at the top', conc: 'Fast up' },
-  };
+  const EFFORT = { main: '2 RIR', comp: '1-2 RIR', iso: '0-1 RIR' };
+  const round5 = (x) => Math.round(x / 5) * 5;
+  const e1rm = (w, r) => (!w || !r ? null : r <= 1 ? w : w * (1 + r / 30));
+  const cooperVO2 = (mi) => (mi ? (mi * 1609.34 - 504.9) / 44.73 : null);
 
-  const TUE = {
-    1: [['test'], ['th', 4, 5], ['th', 4, 5], ['th', 3, 5, 4], ['vo2', 4, 4], ['vo2', 4, 4], ['vo2', 4, 4], ['test']],
-    2: [['th', 4, 6], ['th', 4, 6], ['th', 5, 6, 6], ['th', 3, 6, 4], ['vo2', 5, 4], ['vo2', 5, 4], ['vo2', 4, 5], ['test']],
-    3: [['th', 4, 8], ['th', 4, 8], ['th', 5, 8, 8], ['th', 3, 8, 4], ['ron', 3, 10], ['ron', 3, 13], ['ron', 3, 13], ['test']],
-  };
-  const SAT = {
-    1: [60, 65, 70, 45, 75, 80, 85, 50],
-    2: [80, 85, 90, 55, 90, 95, 100, 60],
-    3: [85, 90, 95, 60, 95, 100, 100, 60],
-  };
+  function run(o) { return Object.assign({ kind: 'run', step: 0, rest: 0 }, o); }
 
-  function ex(o) {
-    return Object.assign({ fields: 'wr', step: 5, rest: 60, kind: 'acc' }, o);
-  }
-  function accSets(n, wi) {
-    if (wi.test) return Math.max(1, Math.round(n * 0.6));
-    if (wi.deload) return Math.max(1, n - 1);
-    return n;
-  }
-
-  function dbPress(id, name, wi, extra) {
-    const t = { cal: [3, 6, 8], ecc: [3, 5, 6], iso: [3, 5, 6], conc: [3, 6, 8], test: [2, 6, 8] }[wi.ph];
-    return ex({
-      id, name, kind: 'primary', ph: wi.ph, sets: wi.deload ? 2 : t[0], lo: t[1], hi: t[2],
-      cue: TEMPO.db[wi.ph] + (extra ? '. ' + extra : ''), rest: 120,
-    });
-  }
-  function bbLift(id, name, key, wi, rest) {
-    return ex({
-      id, name, kind: 'primary', ph: wi.ph, sets: (wi.deload || wi.test) ? 2 : 3, lo: 4, hi: 6,
-      cue: TEMPO[key][wi.ph], rest,
-    });
-  }
-  function squat(wi) {
-    const q = SQ[wi.b][wi.wib - 1];
-    const base = { id: 'squat', name: 'Back Squat', kind: 'squat', rest: 180, step: 5 };
-    if (q.cal) return ex(Object.assign(base, { ph: 'cal', sets: 1, lo: 5, hi: 5, test: 'squat', cue: 'Work up to a 5RM at RPE 9, normal tempo. Safeties set' }));
-    if (q.test) return ex(Object.assign(base, { ph: 'test', sets: 1, lo: q.lo, hi: 3, test: 'squat', cue: 'Test ' + q.test + '. Safeties set' }));
-    const [lo, hi] = Array.isArray(q.r) ? q.r : [q.r, q.r];
-    return ex(Object.assign(base, { ph: wi.ph, sets: q.s, lo, hi, pct: q.p, cue: TEMPO.squat[wi.ph] }));
-  }
-  function pullCluster(wi, max) {
-    if (wi.ph === 'cal' || wi.ph === 'test') {
-      return ex({ id: 'pullmax', name: 'Pull-up Max Test', kind: 'test', fields: 'r', sets: 1, lo: null, hi: null, test: 'pull', rest: 120, cue: 'One dead-hang set to failure', repTxt: 'max' });
+  function qualityRun(wi, st) {
+    const t = QUALITY[wi.w - 1];
+    const ant = st.ant ? (st.ant - 5) + '-' + (st.ant + 5) + ' bpm' : 'Threshold HR ±5';
+    const vo2 = st.maxHR ? Math.round(st.maxHR * 0.9) + '-' + Math.round(st.maxHR * 0.95) + ' bpm' : '90-95% of max HR';
+    let title, min, it;
+    if (t[0] === 'test') {
+      title = 'Threshold Test'; min = 45;
+      it = { id: 'anttest', name: 'Threshold Test', kind: 'test', test: 'ant', fields: 'bpm', sets: 3, repTxt: '5 min hard', rest: 60, cue: 'Average bpm for each round' };
+    } else if (t[0] === 'th') {
+      title = 'Threshold Run'; min = Math.round((t[1] * (t[2] + 2.5) + 17) / 5) * 5;
+      it = { id: 'thr', name: 'Threshold Reps', fields: 'mibpm', sets: t[1], repMin: t[2], repTxt: t[2] + ' min', rest: 150, cue: ant + ', 2-3 min easy jog between' };
+    } else if (t[0] === 'vo2') {
+      title = 'VO2max Intervals'; min = Math.round((t[1] * (t[2] + 3) + 17) / 5) * 5;
+      it = { id: 'vo2', name: 'Intervals', fields: 'bpm', bpmLabel: 'peak bpm', sets: t[1], repTxt: t[2] + ' min', rest: 180, cue: vo2 + ', 3 min easy between' };
+    } else {
+      title = 'VO2max Intervals'; min = 50;
+      it = { id: 'ron', name: '30/15 Intervals', fields: 'bpm', bpmLabel: 'peak bpm', sets: t[1], repTxt: t[2] + ' reps', rest: 180, cue: '30 s hard, 15 s easy. ' + vo2 + ' by the end of each set' };
     }
-    const pct = { ecc: [0.5, 0.5], iso: [0.5, 0.6], conc: [0.6, 0.6] }[wi.ph];
-    const lo = max ? Math.max(1, Math.round(max * pct[0])) : null;
-    const hi = max ? Math.max(1, Math.round(max * pct[1])) : null;
-    const pctTxt = pct[0] === pct[1] ? Math.round(pct[0] * 100) + '% of max' : '50-60% of max';
-    return ex({
-      id: 'pullcl', name: 'Pull-up Clusters', kind: 'cluster', fields: 'r', ph: wi.ph,
-      sets: wi.deload ? 3 : 5, lo, hi, repTxt: lo == null ? pctTxt : null, cue: TEMPO.pull[wi.ph], rest: 90,
-    });
-  }
-
-  function antTxt(ant) {
-    return ant ? (ant - 5) + '-' + (ant + 5) + ' bpm' : 'Threshold HR ±5';
-  }
-  function vo2Txt(max) {
-    return max ? Math.round(max * 0.9) + '-' + Math.round(max * 0.95) + ' bpm' : '90-95% of max HR';
+    return {
+      title, min, pre: '10 min easy jog at 130-150 bpm first, 5-10 min easy after',
+      items: [run(it), run({ id: 'qtotal', name: 'Session Total', fields: 'run', sets: 1, target: min, repTxt: '~' + min + ' min' })],
+    };
   }
 
   function session(w, d, st) {
     st = st || {};
     const wi = weekInfo(w);
-    const A = (n) => accSets(n, wi);
-    const L = (o) => ex(o);
+    const down = (n) => (wi.light ? Math.max(1, Math.floor(n * 0.67)) : n);
+    const lift = (tier, id, name, sets, lo, hi, o) => {
+      o = o || {};
+      const effort = wi.light ? '3-4 RIR' : w === 1 && tier !== 'main' ? '2 RIR' : EFFORT[tier];
+      return Object.assign({ id, name, kind: 'lift', tier, fields: 'wr', lo, hi, step: 5, rest: tier === 'main' ? 180 : tier === 'comp' ? 120 : 75, light: wi.light }, o,
+        { sets: down(sets), cue: effort + (o.cue ? '. ' + o.cue : '') });
+    };
+    const max = (id, name, test) => ({ id, name, kind: 'test', test, fields: 'wr', sets: 1, lo: 3, hi: 3, step: 5, rest: 180, cue: 'Work up to a 3RM. Safeties set' });
+    const pair = (ss, a, b) => [Object.assign(a, { ss, rest: 0 }), Object.assign(b, { ss })];
+    const day = (title, est, items, o) => Object.assign({ title, kind: 'lift', est, wi, items: number(items) }, o || {});
 
-    if (d === 0) {
-      return {
-        title: 'Upper A', kind: 'lift', est: [55], wi,
-        items: [
-          Object.assign(dbPress('fdb', 'Flat DB Press', wi), { no: '1' }),
-          Object.assign(pullCluster(wi, st.pullMax), { no: '2' }),
-          L({ no: '3a', ss: 'chest', id: 'pdeck', name: 'Pec Deck', sets: A(3), lo: 10, hi: 12, repTxt: '12', rest: 0 }),
-          L({ no: '3b', ss: 'chest', id: 'fpull', name: 'Cable Face Pull', sets: A(3), lo: 13, hi: 15, repTxt: '15', rest: 75 }),
-          L({ no: '4', id: 'slat', name: 'Seated Lateral Raise', sets: A(4), lo: 13, hi: 15, repTxt: '15', rest: 60, cue: 'Scapular plane, stop at shoulder height' }),
-          L({ no: '5a', ss: 'arm', id: 'ccurl', name: 'Cable Bicep Curl', sets: A(3), lo: 13, hi: 15, repTxt: '15', rest: 0 }),
-          L({ no: '5b', ss: 'arm', id: 'tpush', name: 'Tricep Pushdown', sets: A(3), lo: 13, hi: 15, repTxt: '15', rest: 60 }),
-          L({ no: '6', id: 'hlr', name: 'Hanging Leg Raise', fields: 'r', sets: A(3), lo: 8, hi: 12, rest: 60, cue: "Captain's chair if the shoulder complains" }),
-        ],
-      };
-    }
-    if (d === 1) {
-      const t = TUE[wi.b][wi.wib - 1];
-      const items = [];
-      let title = 'Threshold Run', est = 45;
-      if (t[0] === 'test') {
-        title = 'Threshold Test';
-        items.push(L({ no: '1', id: 'anttest', name: wi.w === 24 ? 'Final Threshold Test' : 'Threshold Test', kind: 'test', test: 'ant', fields: 'bpm', sets: 3, repTxt: '5 min hard', rest: 60, cue: '60 s rest between rounds. Log average bpm for each round' }));
-      } else if (t[0] === 'th') {
-        items.push(L({ no: '1', id: 'thr', name: 'Threshold Reps', kind: 'run', fields: 'mibpm', sets: t[1], repMin: t[2], repTxt: t[2] + ' min', rest: 150, cue: antTxt(st.ant) + ', 2-3 min easy jog between' }));
-        if (t[3]) items.push(L({ no: '2', id: 'hri', name: 'Hill Sprints', kind: 'run', fields: 'tick', sets: t[3], repTxt: '10-12 s', rest: 75, cue: 'Steep hill or max-incline treadmill. Walk back, stay under threshold' }));
-      } else if (t[0] === 'vo2') {
-        title = 'VO2max Intervals'; est = 50;
-        items.push(L({ no: '1', id: 'vo2', name: 'Intervals', kind: 'run', fields: 'bpm', bpmLabel: 'peak bpm', sets: t[1], repTxt: t[2] + ' min', rest: 180, cue: vo2Txt(st.maxHR) + ', 3 min easy between. Rower or incline treadmill' }));
-      } else {
-        title = 'VO2max Intervals'; est = 50;
-        items.push(L({ no: '1', id: 'ron', name: '30/15 Intervals', kind: 'run', fields: 'bpm', bpmLabel: 'peak bpm', sets: t[1], repTxt: t[2] + ' reps', rest: 180, cue: 'Each rep is 30 s hard, 15 s easy. Reach ' + vo2Txt(st.maxHR) + ' by the end of each set. 3 min easy between sets. Rower or incline treadmill' }));
+    switch (d) {
+      case 0: return day('Push', wi.light ? 35 : 45, [
+        lift('main', 'idb', 'Incline DB Press', 3, 6, 10, { rest: 150, cue: 'Bench at 30° or lower' }),
+        lift('comp', 'mcp', 'Machine Chest Press', 3, 8, 12),
+        ...pair('a', lift('iso', 'lat', 'Lateral Raise', 3, 12, 20, { cue: 'Stop at shoulder height' }), lift('iso', 'push', 'Tricep Pushdown', 3, 10, 15)),
+      ]);
+      case 1: {
+        const q = qualityRun(wi, st);
+        return day(q.title + ' + Pull', q.min + (wi.light ? 35 : 45), [
+          ...q.items,
+          lift('comp', 'pulld', 'Lat Pulldown', 4, 6, 10, { cue: 'Full stretch at the top' }),
+          lift('comp', 'csrow', 'Chest-Supported Row', 3, 8, 12, { cue: 'Elbows tucked, pull to the hips' }),
+          lift('iso', 'sapd', 'Straight-Arm Pulldown', 3, 12, 15),
+          ...pair('b', lift('iso', 'rdfly', 'Rear Delt Fly', 3, 12, 20), lift('iso', 'curl', 'Bicep Curl', 3, 8, 12)),
+        ], { run: true, pre: q.pre });
       }
-      items.push(L({ no: String(items.length + 1), id: 'tuesum', name: 'Session Total', kind: 'run', fields: 'run', sets: 1, target: est, repTxt: '~' + est + ' min', rest: 0 }));
-      return { title, kind: 'run', est: [est], wi, pre: '10 min easy jog at 130-150 bpm, then the main set, then 5-10 min easy', items };
-    }
-    if (d === 2) {
-      return {
-        title: 'Lower', kind: 'lift', est: [65, 55], wi,
-        items: [
-          Object.assign(squat(wi), { no: '1' }),
-          Object.assign(bbLift('rdl', 'Barbell RDL', 'rdl', wi, 150), { no: '2' }),
-          L({ no: '3', id: 'kbss', name: 'KB Split Squat', sets: A(3), lo: 4, hi: 6, unit: '/side', step: 9, rest: 90 }),
-          L({ no: '4', id: 'kbslrdl', name: 'KB Single-Leg RDL', sets: A(3), lo: 4, hi: 6, unit: '/side', step: 9, rest: 90, cut: 2 }),
-          L({ no: '5', id: 'slgb', name: 'Single-Leg Glute Bridge Hold', kind: 'hold', fields: 'ws', sets: A(2), unit: '/side', rest: 30, cue: '+5 s a week to 40 s, then add load' }),
-          L({ no: '6', id: 'calf', name: 'Calf Isohold', kind: 'hold', fields: 'ws', sets: A(3), rest: 30, cut: 'drop', cue: '+5 s a week to 40 s, then add load' }),
-        ],
-      };
-    }
-    if (d === 3) {
-      const min = (wi.deload || wi.test) ? 30 : (wi.b === 1 ? 40 : 45);
-      const sat = SAT[wi.b][wi.wib - 1];
-      return {
-        title: 'Easy Run', kind: 'run', est: [min], wi,
-        items: [L({ no: '1', id: 'co', name: 'Cardiac Output Run', kind: 'run', fields: 'run', sets: 1, target: min, repTxt: min + ' min', rest: 0, cue: '130-150 bpm. Skipping Saturday? Go ' + sat + ' min' })],
-      };
-    }
-    if (d === 4) {
-      return {
-        title: 'Upper B', kind: 'lift', est: [55], wi,
-        items: [
-          Object.assign(bbLift('row', 'Barbell Row', 'row', wi, 150), { no: '1' }),
-          Object.assign(dbPress('idb', 'Incline DB Press', wi, 'Bench at 30° or lower'), { no: '2' }),
-          L({ no: '3', id: 'pu', name: 'Pull-ups', sets: A(3), lo: 8, hi: 12, wLabel: 'added lb', rest: 90, cue: 'Band for reps past your strict max. At 3×12 strict, add 5 lb' }),
-          L({ no: '4a', ss: 'delt', id: 'slat', name: 'Seated Lateral Raise', sets: A(4), lo: 13, hi: 15, repTxt: '15', rest: 0, cue: 'Scapular plane, stop at shoulder height' }),
-          L({ no: '4b', ss: 'delt', id: 'rdfly', name: 'Rear Delt Fly', sets: A(3), lo: 13, hi: 15, repTxt: '15', rest: 60 }),
-          L({ no: '5a', ss: 'core', id: 'abw', name: 'Ab Wheel Rollout', fields: 'r', sets: A(3), lo: 6, hi: 8, repTxt: '8', rest: 0 }),
-          L({ no: '5b', ss: 'core', id: 'pallof', name: 'Pallof Press', sets: A(3), lo: 8, hi: 10, repTxt: '10', unit: '/side', rest: 60 }),
-        ],
-      };
-    }
-    if (d === 5) {
-      if (wi.test || wi.w === 1) {
-        return {
-          title: '12-Minute Test', kind: 'run', est: [35], wi, pre: '10 min easy jog first, then the test, then 10 min easy',
-          items: [L({ no: '1', id: 'cooper', name: '12-Minute Run', kind: 'test', test: 'cooper', fields: 'mibpm', bpmLabel: 'peak bpm', sets: 1, repTxt: '12 min, max distance', rest: 0, cue: 'Track or flat route. Hard and steady for 10 min, all-out for the last 2' })],
-        };
+      case 2: return day('Easy Run', EASY[w - 1], [
+        run({ id: 'easy', name: 'Easy Run', fields: 'run', sets: 1, target: EASY[w - 1], repTxt: EASY[w - 1] + ' min', cue: '130-150 bpm' }),
+      ], { kind: 'run', run: true });
+      case 3: return day('Lower', wi.light ? 40 : 55, [
+        wi.test ? max('squat3', 'Squat 3RM', 'squat')
+          : lift('main', 'squat', 'Back Squat', 4, 4, 6, { step: 10, start: st.squat1rm ? round5(st.squat1rm * 0.8) : 225, cue: 'Safeties set' }),
+        lift('main', 'rdl', 'Romanian Deadlift', 3, 6, 8, { step: 10, rest: 150 }),
+        lift('comp', 'bss', 'Bulgarian Split Squat', w < 3 ? 2 : 3, 8, 10, { unit: '/side', rest: 90 }),
+        lift('iso', 'lcurl', 'Leg Curl', 3, 10, 15, { cue: 'Seated if the gym has it' }),
+      ]);
+      case 4: return day('Upper, Lat Focus', wi.light ? 40 : 55, [
+        wi.test ? max('bench3', 'Bench 3RM', 'bench')
+          : lift('main', 'bench', 'Bench Press', 4, 4, 6, { start: st.bench1rm ? round5(st.bench1rm * 0.8) : 160, cue: 'Safeties set' }),
+        lift('comp', 'ngpd', 'Neutral-Grip Pulldown', 3, 8, 12),
+        lift('comp', 'msp', 'Machine Shoulder Press', 2, 10, 12, { rest: 90, cue: 'Shoulder pain: lateral raises instead' }),
+        lift('iso', 'pullo', 'Machine or Cable Pullover', 3, 10, 15, { cue: 'Stop short of any pinch' }),
+        lift('iso', 'oapd', 'Half-Kneeling One-Arm Pulldown', 2, 10, 12, { unit: '/side', rest: 60, cue: 'Elbow to hip' }),
+      ]);
+      case 5: {
+        const arms = [
+          ...pair('c', lift('iso', 'idc', 'Incline DB Curl', 3, 8, 12), lift('iso', 'ohext', 'Overhead Cable Extension', 3, 10, 15, { cue: 'Shoulder pain: cross-body extensions' })),
+          ...pair('d', lift('iso', 'hcurl', 'Hammer Curl', 3, 8, 12), lift('iso', 'rope', 'Rope Pushdown', 3, 10, 15)),
+          lift('iso', 'abw', 'Ab Wheel', 3, 8, 12, { fields: 'r' }),
+          ...pair('e', lift('iso', 'vup', 'V-Ups', 3, 10, 15, { wLabel: 'added lb', start: 0 }), lift('iso', 'pallof', 'Pallof Press', 3, 8, 10, { unit: '/side', rest: 60 })),
+        ];
+        if (!wi.test) return day('Arms + Abs', wi.light ? 30 : 45, arms);
+        return day('12-Minute Test + Arms', 65, [
+          run({ id: 'cooper', name: '12-Minute Run', kind: 'test', test: 'cooper', fields: 'mibpm', bpmLabel: 'peak bpm', sets: 1, repTxt: '12 min, max distance', cue: 'Hard and steady for 10 min, all-out for the last 2' }),
+          ...arms,
+        ], { run: true, pre: '10 min easy jog first, 10 min easy after the test' });
       }
-      const min = SAT[wi.b][wi.wib - 1];
-      return {
-        title: 'Long Run', kind: 'run', optional: true, est: [min], wi,
-        items: [L({ no: '1', id: 'long', name: 'Long Run', kind: 'run', fields: 'run', sets: 1, target: min, repTxt: min + ' min', rest: 0, cue: '130-150 bpm' })],
-      };
+      default: return { title: 'Rest', kind: 'off', est: 0, wi, items: [] };
     }
-    return { title: 'Rest', kind: 'off', est: [], wi, items: [] };
   }
 
-  /* Apply the 60-minute cut order */
-  function shortItems(items) {
-    return items.filter((it) => it.cut !== 'drop').map((it) => (it.cut === 2 ? Object.assign({}, it, { sets: Math.min(it.sets, 2) }) : it));
+  function number(items) {
+    let n = 0, last = null, sub = 0;
+    for (const it of items) {
+      if (it.ss && it.ss === last) sub++; else { n++; sub = 0; }
+      last = it.ss || null;
+      it.no = n + (it.ss ? 'ab'[sub] : '');
+    }
+    return items;
   }
 
-  function cooperVO2(mi) {
-    return mi ? (mi * 1609.34 - 504.9) / 44.73 : null;
+  /* Progression. hist: past working entries for this lift, newest first, deloads left out.
+     Each entry is a list of { w, r }. Returns the weight and per-set reps to aim for. */
+  function suggest(it, hist) {
+    const past = hist.map((s) => s.filter((x) => x && x.r != null)).filter((s) => s.length);
+    const fill = (r) => Array.from({ length: it.sets }, (_, i) => (typeof r === 'function' ? r(i) : r));
+    const mid = Math.floor((it.lo + it.hi) / 2);
+    if (!past.length) return { w: it.start != null ? it.start : null, reps: fill(it.tier === 'main' ? it.lo : mid), dir: 'start', txt: it.start ? 'Start ' + it.start + ' lb' : it.fields === 'r' || it.start === 0 ? null : 'Find your weight' };
+    const last = past[0];
+    const w = last[last.length - 1].w || 0;
+    if (it.light) return { w, reps: fill(it.lo), dir: 'light', txt: null };
+    const loaded = it.fields === 'wr';
+    const topped = last.length >= Math.min(2, it.sets) && last.every((x) => x.r >= it.hi);
+    if (topped) return loaded ? { w: w + it.step, reps: fill(it.lo), dir: 'up', txt: '+' + it.step + ' lb' } : { w, reps: fill(it.hi), dir: 'up', txt: 'Add a 2 s pause' };
+    if (loaded && w > it.step && last.filter((x) => x.r < it.lo).length >= 2) return { w: w - it.step, reps: fill(mid), dir: 'down', txt: '−' + it.step + ' lb' };
+    const avg = (s) => s.reduce((a, x) => a + x.r, 0) / s.length;
+    const top = (s) => Math.max(...s.map((x) => x.w || 0));
+    // Main lifts never reset on a plateau: holding strength in a deficit is the goal.
+    if (loaded && it.tier !== 'main' && past.length >= 3 && w > it.step && top(past[0]) === top(past[1]) && top(past[1]) === top(past[2]) && avg(past[0]) <= avg(past[1]) && avg(past[1]) <= avg(past[2])) {
+      return { w: Math.min(w - it.step, round5(w * 0.9)), reps: fill(mid), dir: 'down', txt: 'Reset 10%' };
+    }
+    const reps = fill((i) => Math.min(it.hi, Math.max(it.lo, (last[i] || last[last.length - 1]).r + 1)));
+    return { w, reps, dir: 'rep', txt: '+1 rep a set' };
   }
-  function e1rm(w, r) {
-    if (!w || !r) return null;
-    return r <= 1 ? w : w * (1 + r / 30);
-  }
-  const round5 = (x) => Math.round(x / 5) * 5;
 
-  const api = { DAYS, PHASES, weekInfo, session, shortItems, e1rm, cooperVO2, round5, SQ, TUE, SAT };
+  /* Squat or bench down two sessions in a row. */
+  function sliding(it, hist) {
+    if (it.id !== 'squat' && it.id !== 'bench') return false;
+    const best = hist.slice(0, 3).map((s) => Math.max(0, ...s.filter(Boolean).map((x) => e1rm(x.w, x.r) || 0)));
+    return best.length === 3 && best[2] > 0 && best[0] < best[1] * 0.99 && best[1] < best[2] * 0.99;
+  }
+
+  const api = { DAYS, WEEKS, PHASES, weekInfo, session, suggest, sliding, e1rm, cooperVO2, round5 };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Plan = api;
 })(typeof window !== 'undefined' ? window : globalThis);
