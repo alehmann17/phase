@@ -2,13 +2,15 @@
 (function () {
   'use strict';
   const P = window.Plan;
+  const M = window.Meals;
   const KEY = 'phase.v2';
   const WEEKS = P.WEEKS;
 
   /* ---------- state ---------- */
   const DEFAULT = {
     v: 2,
-    settings: { start: '2026-12-28', squat1rm: null, bench1rm: null, ant: null, maxHR: null, sound: true, awake: true },
+    settings: { start: '2026-12-28', squat1rm: null, bench1rm: null, ant: null, maxHR: null, kcal: 2225, kcalRun: 2425, protein: 175, fat: 65, sound: true, awake: true },
+    food: { plan: M.defaultPlan(), log: {}, shop: {} },
     logs: {}, drafts: {}, notes: {},
     ui: { view: 'train', w: null, d: null, metric: 'squat' },
     garmin: { url: '', key: '', acts: {}, days: {}, zones: null, laps: {}, syncedTo: null, last: null, err: null },
@@ -26,6 +28,7 @@
           ui: { ...DEFAULT.ui, ...(s.ui || {}) },
           logs: s.logs || {}, drafts: s.drafts || {}, notes: s.notes || {},
           garmin: { ...DEFAULT.garmin, ...(s.garmin || {}) },
+          food: { ...JSON.parse(JSON.stringify(DEFAULT.food)), ...(s.food || {}) },
         };
       }
       const fresh = JSON.parse(JSON.stringify(DEFAULT));
@@ -277,6 +280,7 @@
     const y = window.scrollY;
     app.replaceChildren();
     if (S.ui.view === 'train') app.append(trainHeader(), trainView());
+    else if (S.ui.view === 'meals') app.append(mealsView());
     else if (S.ui.view === 'progress') app.append(progressView());
     else app.append(settingsView());
     app.append(timerBar(), tabBar());
@@ -508,7 +512,7 @@
 
     const row = h('article', { class: 'ex' + (it.tier === 'main' ? ' primary' : '') }, head);
     if (it.cue) row.append(h('p', { class: 'ex-cue' }, it.cue));
-    if (ctx.slide) row.append(h('p', { class: 'ex-warn' }, 'Down two sessions in a row. Eat 2,300, or 2,500 on quality run days'));
+    if (ctx.slide) row.append(h('p', { class: 'ex-warn' }, 'Down two sessions in a row. Raise daily calories by 75'));
     const peaks = ['cooper', 'vo2', 'ron'].includes(it.id) ? logged.filter(Boolean).map((x) => x.bpm || 0) : [];
     const peak = peaks.length ? Math.max(...peaks) : 0;
     if (peak > 0 && peak !== S.settings.maxHR && (!S.settings.maxHR || peak > S.settings.maxHR)) {
@@ -605,8 +609,139 @@
       h('span', null, label));
     return h('nav', { class: 'tabs' },
       tab('train', 'Train', 'M3 10v4M6.5 7v10M17.5 7v10M21 10v4M6.5 12h11'),
+      tab('meals', 'Meals', 'M7 3v7M4 3v4a3 3 0 0 0 6 0V3M7 10v11M17 21v-7M17 14c-2.5 0-3-2-3-5 0-3.500 1.500-6 3-6z'),
       tab('progress', 'Progress', 'M4 19V5M4 19h16M8 15l4-4 3 3 5-6'),
       tab('settings', 'Settings', 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4'));
+  }
+
+  /* ---------- meals ---------- */
+  let mealDate = iso(new Date());
+  let extraDraft = {};
+  const mealDay = (date) => (parseDate(date).getDay() + 6) % 7;
+  function foodLog(date) { return S.food.log[date] || { eat: {}, extra: [] }; }
+  function editLog(date, fn) {
+    const L = S.food.log[date] = S.food.log[date] || { eat: {}, extra: [] };
+    fn(L); save(); render();
+  }
+  function isRunDay(date) {
+    const L = foodLog(date);
+    if (L.run != null) return L.run;
+    const diff = Math.round((parseDate(date) - parseDate(S.settings.start)) / 86400000);
+    if (diff < 0 || diff >= WEEKS * 7) return false;
+    return P.session(Math.floor(diff / 7) + 1, diff % 7, S.settings).items.some((it) => it.id === 'qtotal');
+  }
+  // A ticked meal keeps the plate it was ticked with, so later plan changes don't rewrite the log.
+  const plateFor = (date, k) => { const e = foodLog(date).eat[k]; return e && e.p ? e : S.food.plan[mealDay(date)][k]; };
+  const mealKeys = (date) => (isRunDay(date) ? ['b', 'r', 'l', 'd'] : ['b', 'l', 'd']);
+  const mealItems = (date, k) => M.items(k, k === 'l' || k === 'd' ? plateFor(date, k) : null);
+  function editPlate(date, k, fn) {
+    const m = plateFor(date, k); fn(m); save(); render();
+  }
+  function foodDay(date) {
+    const L = foodLog(date);
+    let plan = M.zero(), ate = M.zero();
+    for (const k of mealKeys(date)) { const t = M.total(mealItems(date, k)); plan = M.add(plan, t); if (L.eat[k]) ate = M.add(ate, t); }
+    for (const x of L.extra) { const t = [x.k, x.p, x.c, x.f]; plan = M.add(plan, t); ate = M.add(ate, t); }
+    return { plan, ate, target: M.targets(S.settings, isRunDay(date)) };
+  }
+  const n0 = (v) => Math.round(v).toLocaleString('en-US');
+  const pc = (v, t) => Math.min(100, t ? (v / t) * 100 : 0).toFixed(1) + '%';
+  const check = () => s('svg', { viewBox: '0 0 24 24', width: 20, height: 20, 'aria-hidden': 'true' },
+    s('path', { d: 'M5 12.5l4.5 4.5L19 7.5', fill: 'none', stroke: 'currentColor', 'stroke-width': 3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  const macroLine = (t) => n0(t[0]) + ' kcal, ' + n0(t[1]) + ' P, ' + n0(t[2]) + ' C, ' + n0(t[3]) + ' F';
+
+  function mealsView() {
+    const date = mealDate, L = foodLog(date), day = foodDay(date), today = iso(new Date());
+    const monday = snapMonday(parseDate(date));
+    const week = Array.from({ length: 7 }, (_, i) => iso(addDays(monday, i)));
+    const shift = (n) => { mealDate = iso(addDays(parseDate(date), n)); render(); };
+    const main = h('main', { class: 'meals build' });
+
+    main.append(h('div', { class: 'meal-top' },
+      h('h1', { class: 'page-title' }, 'Meals'),
+      date !== today ? h('button', { class: 'today-btn', onclick: () => { mealDate = today; render(); } }, 'Today') : null,
+      h('button', { class: 'nav', 'aria-label': 'Previous week', onclick: () => shift(-7) }, chevron(-1)),
+      h('button', { class: 'nav', 'aria-label': 'Next week', onclick: () => shift(7) }, chevron(1))));
+    main.append(h('nav', { class: 'days meal-days' }, week.map((dt, i) => {
+      const x = foodDay(dt), fr = x.target[0] ? Math.min(1, x.ate[0] / x.target[0]) : 0;
+      return h('button', { class: 'day' + (dt === date ? ' on' : '') + (dt === today ? ' today' : '') + (fr >= 0.95 ? ' full' : ''), style: '--p:' + Math.round(fr * 100), 'aria-label': P.DAYS[i] + ' ' + fmtDay(parseDate(dt)), 'aria-pressed': String(dt === date), onclick: () => { mealDate = dt; render(); } },
+        h('span', { class: 'day-n' }, P.DAYS[i].slice(0, 1)), h('span', { class: 'day-ring' }, h('span', null, parseDate(dt).getDate())));
+    })));
+
+    // totals
+    const segs = [];
+    for (const k of mealKeys(date)) for (const [i, n] of mealItems(date, k)) {
+      const c = M.FOODS[i][3][0] * n;
+      if (c > 0) segs.push(h('i', { class: L.eat[k] ? '' : 'off', style: 'flex:' + c.toFixed(1) + ' 0 0;background:' + M.FOODS[i][2] }));
+    }
+    L.extra.forEach((x) => { if (x.k > 0) segs.push(h('i', { style: 'flex:' + x.k + ' 0 0;background:var(--ink2)' })); });
+    main.append(h('section', { class: 'panel' },
+      h('div', { class: 'kcal' }, h('b', null, n0(day.ate[0])), h('span', null, 'of ' + n0(day.target[0]) + ' kcal'), h('span', { class: 'kcal-plan' }, 'Plan ' + n0(day.plan[0]))),
+      h('div', { class: 'kbar', role: 'img', 'aria-label': 'Planned calories by food' }, segs),
+      h('div', { class: 'macros' }, ['Protein', 'Carbs', 'Fat'].map((nm, j) => h('div', null,
+        h('span', { class: 'mac-n' }, nm),
+        h('span', { class: 'mac-v' }, h('b', null, n0(day.ate[j + 1])), ' / ' + day.target[j + 1] + ' g'),
+        h('span', { class: 'mbar' }, h('u', { style: 'width:' + pc(day.ate[j + 1], day.target[j + 1]) })),
+        h('span', { class: 'mac-p' }, 'Plan ' + n0(day.plan[j + 1]))))),
+      h('label', { class: 'row' }, h('span', { class: 'row-label' }, 'Quality run day'),
+        h('input', { type: 'checkbox', class: 'switch', checked: isRunDay(date) ? true : null, onchange: (e) => editLog(date, (x) => { x.run = e.target.checked; if (!x.run) delete x.eat.r; }) }))));
+
+    // meals
+    for (const k of mealKeys(date)) {
+      const list = mealItems(date, k), on = !!L.eat[k], plated = k === 'l' || k === 'd', m = plated ? plateFor(date, k) : null;
+      const stepper = (f, unit, st) => h('span', { class: 'stepper' },
+        h('button', { 'aria-label': 'Less ' + unit, onclick: () => editPlate(date, k, (x) => { x[f] = Math.max(0, x[f] - st); }) }, '−'),
+        h('b', null, M.qty(m[f]) + ' ' + unit),
+        h('button', { 'aria-label': 'More ' + unit, onclick: () => editPlate(date, k, (x) => { x[f] = Math.min(16, x[f] + st); }) }, '+'));
+      const card = h('section', { class: 'panel meal' + (on ? ' ate' : '') },
+        h('div', { class: 'meal-h' }, h('div', null, h('h2', null, M.NAMES[k]), h('p', null, macroLine(M.total(list)))),
+          h('button', { class: 'chk next' + (on ? ' on' : ''), 'aria-label': M.NAMES[k] + ' eaten', 'aria-pressed': String(on), onclick: () => editLog(date, (x) => { if (x.eat[k]) delete x.eat[k]; else x.eat[k] = plated ? { ...m } : true; }) }, check())));
+      if (plated) {
+        const sel = h('select', { class: 'pick', 'aria-label': M.NAMES[k] + ' protein', onchange: (e) => editPlate(date, k, (x) => { Object.assign(x, M.plate(e.target.value), { crab: x.crab }); }) },
+          Object.entries(M.PROTEINS).map(([id, p]) => h('option', { value: id, selected: id === m.p ? true : null }, p.name)));
+        card.append(sel);
+      }
+      card.append(h('ul', { class: 'foods' }, list.map(([i, n]) => h('li', null,
+        h('i', { style: M.FOODS[i][2] ? 'background:' + M.FOODS[i][2] : 'border:2px solid var(--ink3)' }), h('span', null, M.FOODS[i][0]),
+        plated && i === m.p ? stepper('oz', 'oz', 0.5) : plated && i === 'oil' ? stepper('oil', 'tsp', 1) : h('b', null, M.amount(i, n))))));
+      if (plated) card.append(h('label', { class: 'row' }, h('span', { class: 'row-label' }, 'Imitation crab'),
+        h('input', { type: 'checkbox', class: 'switch', checked: m.crab ? true : null, onchange: (e) => editPlate(date, k, (x) => { x.crab = e.target.checked; }) })));
+      main.append(card);
+    }
+
+    // other food
+    const field = (f, label, text) => {
+      const inp = h('input', { type: 'text', inputmode: text ? 'text' : 'decimal', class: 'txt', 'aria-label': label, placeholder: label, autocomplete: 'off' });
+      inp.value = extraDraft[f] || '';
+      inp.addEventListener('input', () => { extraDraft[f] = inp.value; });
+      return inp;
+    };
+    const form = h('form', { class: 'extra-form' }, field('n', 'Food', true), field('k', 'kcal'), field('p', 'Protein'), field('c', 'Carbs'), field('f', 'Fat'), h('button', { class: 'ghost' }, 'Add'));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = (f) => Math.max(0, num(String(extraDraft[f] || '').replace(',', '.')) || 0);
+      if (!v('k')) { flash('Enter calories'); return; }
+      const x = { n: (extraDraft.n || '').trim() || 'Other', k: v('k'), p: v('p'), c: v('c'), f: v('f') };
+      extraDraft = {};
+      editLog(date, (l) => { l.extra.push(x); });
+    });
+    main.append(h('section', { class: 'panel' }, h('h2', null, 'Other food'),
+      L.extra.length ? h('ul', { class: 'foods' }, L.extra.map((x, i) => h('li', null, h('span', null, x.n, h('small', null, macroLine([x.k, x.p, x.c, x.f]))),
+        h('button', { class: 'ghost small', 'aria-label': 'Remove ' + x.n, onclick: () => editLog(date, (l) => { l.extra.splice(i, 1); }) }, 'Remove')))) : null, form));
+
+    main.append(h('section', { class: 'panel' }, h('h2', null, 'Minerals and fiber'), h('div', { class: 'mins' }, M.MINERALS.map(([nm, t, u, j]) => {
+      const v = day.plan[j], low = j !== 10 && v < t * 0.95;
+      return h('div', { class: low ? 'low' : '' }, h('span', null, nm), h('b', null, (j === 8 || j === 9 ? fmt(v) : n0(v)) + ' / ' + n0(t) + ' ' + u), h('span', { class: 'mbar' }, h('u', { style: 'width:' + pc(v, t) })));
+    }))));
+
+    // groceries
+    const wk = week[0], ticks = S.food.shop[wk] || {};
+    const buy = M.groceries(week.flatMap((dt) => mealKeys(dt).map((k) => mealItems(dt, k))));
+    main.append(h('section', { class: 'panel' }, h('h2', { class: 'split' }, 'Groceries, ' + fmtDay(monday) + ' to ' + fmtDay(addDays(monday, 6)),
+      h('button', { class: 'ghost small', onclick: async () => { try { await navigator.clipboard.writeText(buy.map((b) => b.name + ': ' + b.amt).join('\n')); flash('Copied'); } catch (e) { flash('Copy was blocked'); } } }, 'Copy')),
+      h('ul', { class: 'foods shop' }, buy.map((b) => h('li', { class: ticks[b.id] ? 'got' : '' }, h('label', null,
+        h('input', { type: 'checkbox', checked: ticks[b.id] ? true : null, onchange: (e) => { (S.food.shop[wk] = S.food.shop[wk] || {})[b.id] = e.target.checked; save(); render(); } }), h('span', null, b.name), h('b', null, b.amt)))))));
+    return main;
   }
 
   /* ---------- progress ---------- */
@@ -805,6 +940,12 @@
       numRow('Threshold HR', 'ant', 'bpm'),
       numRow('Max HR', 'maxHR', 'bpm')));
 
+    main.append(h('section', { class: 'panel' }, h('h2', null, 'Daily targets'),
+      numRow('Calories', 'kcal', 'kcal'),
+      numRow('Calories, quality run day', 'kcalRun', 'kcal'),
+      numRow('Protein', 'protein', 'g'),
+      numRow('Fat', 'fat', 'g')));
+
     const gIn = (label, k, type) => {
       const inp = h('input', { type, class: 'txt', 'aria-label': label, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: label === 'Relay URL' ? 'https://…workers.dev' : '' });
       inp.value = S.garmin[k] || '';
@@ -832,7 +973,7 @@
       try {
         const data = JSON.parse(await f.text());
         if (!data || data.v !== 2 || typeof data.logs !== 'object') throw new Error('bad');
-        S = { ...DEFAULT, ...data, settings: { ...DEFAULT.settings, ...data.settings }, ui: { ...DEFAULT.ui, ...data.ui, view: 'settings' }, drafts: data.drafts || {}, notes: data.notes || {}, garmin: { ...DEFAULT.garmin, ...(data.garmin || {}), url: S.garmin.url, key: S.garmin.key } };
+        S = { ...DEFAULT, ...data, settings: { ...DEFAULT.settings, ...data.settings }, ui: { ...DEFAULT.ui, ...data.ui, view: 'settings' }, drafts: data.drafts || {}, notes: data.notes || {}, food: { ...JSON.parse(JSON.stringify(DEFAULT.food)), ...(data.food || {}) }, garmin: { ...DEFAULT.garmin, ...(data.garmin || {}), url: S.garmin.url, key: S.garmin.key } };
         save(); flash('Backup restored'); render();
       } catch (e) { flash('That file is not a backup from this program'); }
       file.value = '';

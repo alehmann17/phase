@@ -1,5 +1,5 @@
-const CACHE = 'phase-v6';
-const FILES = ['./', './index.html', './styles.css', './plan.js', './garmin.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
+const CACHE = 'phase-v7';
+const FILES = ['./', './index.html', './styles.css', './plan.js', './meals.js', './garmin.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
